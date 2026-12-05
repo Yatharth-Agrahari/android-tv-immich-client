@@ -1,0 +1,114 @@
+name: Auto-Build Patched Fotos APK
+
+on:
+  schedule:
+    - cron: '0 4 * * *' # Runs daily at 04:00 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  check-upstream:
+    runs-on: ubuntu-latest
+    outputs:
+      should_build: ${{ steps.check.outputs.should_build }}
+      tag: ${{ steps.check.outputs.tag }}
+
+    steps:
+      - name: Check latest upstream release
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          UPSTREAM_TAG=$(curl -fsSL https://api.github.com/repos/neforce/android-tv-immich-client/releases/latest | jq -r '.tag_name')
+          echo "Upstream latest: $UPSTREAM_TAG"
+          echo "tag=$UPSTREAM_TAG" >> "$GITHUB_OUTPUT"
+
+          if gh release view "$UPSTREAM_TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            echo "Release $UPSTREAM_TAG already exists in ${{ github.repository }}. Skipping build."
+            echo "should_build=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "New upstream release detected: $UPSTREAM_TAG"
+            echo "should_build=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  build-and-release:
+    needs: check-upstream
+    if: needs.check-upstream.outputs.should_build == 'true'
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Clone upstream at target tag
+        run: |
+          git clone --depth 1 --branch "${{ needs.check-upstream.outputs.tag }}" \
+            https://github.com/neforce/android-tv-immich-client.git src
+
+      - name: Patch Kijker.kt (Amlogic setOutputSurface workaround)
+        working-directory: src
+        run: |
+          FILE="fotos/src/main/java/com/immichclient/tv/Kijker.kt"
+          grep -q "if (!videoZonderPlaceholder) DefaultRenderersFactory(ctx) else " "$FILE"
+          sed -i 's/if (!videoZonderPlaceholder) DefaultRenderersFactory(ctx) else //' "$FILE"
+          git diff "$FILE"
+
+      - name: Repoint built-in updater to this fork
+        working-directory: src
+        run: |
+          FILES=$(grep -rl "neforce/android-tv-immich-client" fotos/src/)
+          test -n "$FILES"
+          echo "$FILES" | xargs sed -i "s|neforce/android-tv-immich-client|${{ github.repository }}|g"
+          git diff fotos/src/
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+          cache-dependency-path: |
+            src/**/*.gradle*
+            src/**/gradle-wrapper.properties
+
+      - name: Build release APK
+        working-directory: src
+        run: |
+          chmod +x gradlew
+          ./gradlew :fotos:assembleRelease --no-daemon
+
+      - name: Align and sign APK with persistent keystore
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          TAG: ${{ needs.check-upstream.outputs.tag }}
+        run: |
+          BUILD_TOOLS=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)
+          RAW_APK=$(ls src/fotos/build/outputs/apk/release/*.apk | head -n 1)
+          VERSION="${TAG#v}"
+          OUT_APK="tv-client-for-immich-${VERSION}.apk"
+
+          echo "$KEYSTORE_BASE64" | base64 -d > release.jks
+          "$BUILD_TOOLS/zipalign" -f -p 4 "$RAW_APK" aligned.apk
+          "$BUILD_TOOLS/apksigner" sign \
+            --ks release.jks \
+            --ks-key-alias "$KEY_ALIAS" \
+            --ks-pass env:KEYSTORE_PASSWORD \
+            --key-pass env:KEY_PASSWORD \
+            --out "$OUT_APK" \
+            aligned.apk
+          "$BUILD_TOOLS/apksigner" verify "$OUT_APK"
+          rm -f release.jks aligned.apk
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.check-upstream.outputs.tag }}
+        run: |
+          VERSION="${TAG#v}"
+          OUT_APK="tv-client-for-immich-${VERSION}.apk"
+          gh release create "$TAG" "$OUT_APK" \
+            --repo "${{ github.repository }}" \
+            --title "$TAG (Amlogic Patched)" \
+            --notes "Automated build of neforce/android-tv-immich-client $TAG with codecNeedsSetOutputSurfaceWorkaround forced on and in-app updater pointed to ${{ github.repository }}."
