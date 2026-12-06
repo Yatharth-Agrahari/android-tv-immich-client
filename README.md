@@ -1,3 +1,18 @@
+> [!WARNING]
+> **Most users should use the official upstream repository: [neforce/android-tv-immich-client](https://github.com/neforce/android-tv-immich-client).**
+>
+> This is a personal fork maintained specifically for **generic / uncertified Android TV 9 (API 28) Amlogic boxes** (such as S905X2 devices on custom ROMs) that fail video playback with `MediaCodec.native_setSurface` (`IllegalArgumentException`) crashes or mid-stream stuttering.
+
+### Why This Fork Exists
+Older Amlogic Android 9 video drivers (`OMX.amlogic.*`) cannot safely hot-swap output surfaces when Media3 switches views for rotated portrait videos or UI overlays. Media3 has a built-in decoder-rebuild workaround for this, but it only activates for a hardcoded blocklist of certified device codenames—leaving generic boxes and custom ROMs exposed.
+
+If you are on a certified box (Nvidia Shield, Chromecast, Mi TV Stick, Fire TV) or anything running Android TV 10+, **use the upstream release** so you keep the faster, flicker-free playback path.
+
+### What Is Changed From Upstream
+* **`Kijker.kt`**: Unconditionally enables Media3's `codecNeedsSetOutputSurfaceWorkaround`.
+* **`Update.kt`**: Repoints the built-in in-app updater to this fork (`Yatharth-Agrahari/android-tv-immich-client`).
+* **Automated Releases**: A daily GitHub Actions workflow checks for new upstream tags, applies the patches, and signs the APK with a separate release keystore. Because the signing key differs, you must uninstall the official app before installing an APK from here.
+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
 # TV Client for Immich (unofficial)
 
 [![Downloads](https://img.shields.io/github/downloads/neforce/android-tv-immich-client/total?label=downloads&color=4250af)](https://github.com/neforce/android-tv-immich-client/releases)
